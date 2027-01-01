@@ -7,7 +7,7 @@ A Symfony bundle to fetch and render scripts from a remote URL with Twig integra
 - **Twig Integration**: Easy-to-use Twig function for templates
 - **HTTP Client**: Uses Symfony's HTTP client for reliable requests
 - **Caching**: Built-in caching support with configurable TTL
-- **Error Handling**: Graceful error handling with fallback to empty arrays
+- **Error Handling**: A slow or failed lookup never holds your pages up for long (see *With Caching*)
 - **Security**: XSS protection with proper HTML escaping
 - **Bundle Structure**: Proper Symfony bundle with dependency injection
 - **Wide Compatibility**: Support for Symfony 5, 6, 7, and 8
@@ -65,6 +65,8 @@ Specify a cache duration (in seconds) as the second parameter:
 ```
 
 This will cache the fetched scripts for 5 minutes (300 seconds), reducing external requests.
+
+If the lookup is slow or fails, a page view waits about 3 seconds at most, then no page asks again for 5 minutes, and the last script URL stays in use for up to a day. After a day without an answer, no tag is printed.
 
 ### Script Attributes
 
