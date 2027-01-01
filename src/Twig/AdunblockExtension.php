@@ -18,6 +18,16 @@ class AdunblockExtension extends AbstractExtension
      */
     private const LEADING_ATTRIBUTES = ['data-cfasync' => 'false', 'nowprocket' => true];
 
+    /**
+     * The lookup sits on the page view path, so it must not hold pages up when
+     * the sources endpoint is slow or down: one page waits LOOKUP_TIMEOUT
+     * seconds at most, then no page asks again for RETRY_WAIT, and the last
+     * good list is kept for KEEP_LAST.
+     */
+    private const LOOKUP_TIMEOUT = 3;
+    private const RETRY_WAIT = 300;
+    private const KEEP_LAST = 86400;
+
     private $httpClient;
     private $cache;
     private $requestStack;
@@ -55,24 +65,7 @@ class AdunblockExtension extends AbstractExtension
         ?string $domain = null
     ): string {
         $remoteUrl = self::withDomain($remoteUrl, $domain !== null ? $domain : $this->requestHost());
-        $cacheItem = $this->cache->getItem(md5($remoteUrl));
-
-        if (!$cacheItem->isHit()) {
-            try {
-                $response = $this->httpClient->request('GET', $remoteUrl);
-                $data = $response->toArray();
-                // Ensure we have an array
-                $jsFiles = is_array($data) ? $data : [];
-                $cacheItem->set($jsFiles);
-                $cacheItem->expiresAfter($cacheInterval);
-                $this->cache->save($cacheItem);
-            } catch (\Exception $e) {
-                // Log the error or handle it as needed
-                $jsFiles = [];
-            }
-        } else {
-            $jsFiles = $cacheItem->get();
-        }
+        $jsFiles = $this->sources($remoteUrl, $cacheInterval);
 
         if (is_callable($renderScript)) {
             return $renderScript($jsFiles);
@@ -129,6 +122,36 @@ class AdunblockExtension extends AbstractExtension
         $separator = $query === '' ? (substr($remoteUrl, -1) === '?' ? '' : '?') : '&';
 
         return $remoteUrl . $separator . 'domain=' . rawurlencode($domain) . $fragment;
+    }
+
+    private function sources(string $remoteUrl, int $cacheInterval): array
+    {
+        $key = md5($remoteUrl);
+        $item = $this->cache->getItem($key);
+        if ($item->isHit()) {
+            return $item->get();
+        }
+
+        $last = $this->cache->getItem($key . '.last');
+        if ($last->isHit()) {
+            // Only this page waits for the new list; the others keep the old one.
+            $this->cache->save($item->set($last->get())->expiresAfter(self::RETRY_WAIT));
+        }
+        try {
+            $jsFiles = $this->httpClient->request('GET', $remoteUrl, [
+                'timeout' => self::LOOKUP_TIMEOUT,
+                'max_duration' => self::LOOKUP_TIMEOUT,
+            ])->toArray();
+            $this->cache->save($last->set($jsFiles)->expiresAfter(self::KEEP_LAST));
+            $this->cache->save($item->set($jsFiles)->expiresAfter($cacheInterval));
+        } catch (\Exception $e) {
+            error_log('AdUnblock: script lookup failed: ' . $e->getMessage());
+            // Read again: another page's lookup may have succeeded meanwhile.
+            $jsFiles = $this->cache->getItem($key . '.last')->get() ?? [];
+            $this->cache->save($item->set($jsFiles)->expiresAfter(self::RETRY_WAIT));
+        }
+
+        return $jsFiles;
     }
 
     private function requestHost(): ?string

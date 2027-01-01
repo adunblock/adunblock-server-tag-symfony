@@ -161,6 +161,84 @@ class AdunblockExtensionTest extends TestCase
         $this->assertSame(['a.com', 'b.com'], $this->requestedDomains());
     }
 
+    /**
+     * An extension whose sources endpoint answers with $answer, a list or null
+     * for an error. Both can be changed while a test runs.
+     *
+     * @return callable(): array the script URLs one page view gets
+     */
+    private function pageViews(?array &$answer, ArrayAdapter $cache, ?callable &$meanwhile = null): callable
+    {
+        $client = new MockHttpClient(function ($method, $url, $options) use (&$answer, &$meanwhile) {
+            $this->assertSame(3.0, (float) $options['timeout']);
+            $this->assertSame(3.0, (float) $options['max_duration']);
+            $this->requested[] = $url;
+            if ($meanwhile !== null) {
+                $meanwhile();
+            }
+            return new MockResponse(json_encode($answer), [
+                'http_code' => $answer === null ? 500 : 200,
+                'response_headers' => ['content-type' => 'application/json'],
+            ]);
+        });
+        $extension = new AdunblockExtension($client, $cache);
+
+        return function () use ($extension) {
+            $seen = [];
+            $extension->serverTag(self::SOURCES, 300, function (array $scripts) use (&$seen) {
+                $seen = $scripts;
+                return '';
+            });
+            return $seen;
+        };
+    }
+
+    public function testFailedLookupIsNotRepeatedAndKeepsTheLastGoodList(): void
+    {
+        $log = ini_set('error_log', '/dev/null');
+        $cache = new ArrayAdapter();
+        $answer = null;
+        $view = $this->pageViews($answer, $cache);
+        $this->assertSame([], $view());
+        $this->assertSame([], $view());
+        $this->assertCount(1, $this->requested);
+
+        // As when the 5 minutes are over.
+        $cache->deleteItem(md5(self::SOURCES));
+        $answer = [self::SCRIPT_1];
+        $this->assertSame([self::SCRIPT_1], $view());
+
+        $cache->deleteItem(md5(self::SOURCES));
+        $answer = null;
+        $this->assertSame([self::SCRIPT_1], $view());
+        $this->assertSame([self::SCRIPT_1], $view());
+        $this->assertCount(3, $this->requested);
+
+        // As when the day is over too.
+        $cache->clear();
+        $this->assertSame([], $view());
+        ini_set('error_log', (string) $log);
+    }
+
+    public function testOnePageWaitsForANewListAndTheOthersUseTheOldOne(): void
+    {
+        $cache = new ArrayAdapter();
+        $answer = [self::SCRIPT_1];
+        $meanwhile = null;
+        $view = $this->pageViews($answer, $cache, $meanwhile);
+        $view();
+
+        $cache->deleteItem(md5(self::SOURCES));
+        $answer = [self::SCRIPT_2];
+        $seen = null;
+        $meanwhile = function () use ($view, &$seen) {
+            $seen = $view();
+        };
+        $this->assertSame([self::SCRIPT_2], $view());
+        $this->assertSame([self::SCRIPT_1], $seen);
+        $this->assertSame([self::SCRIPT_2], $view());
+    }
+
     public function testWithDomainEncodesAndKeepsTheQuery(): void
     {
         $this->assertSame(
